@@ -1,0 +1,24 @@
+diff --git a/gx/host_nx.c b/gx/host_nx.c
+index f4c6472..cacda61 100755
+--- a/gx/host_nx.c
++++ b/gx/host_nx.c
+@@ -88,7 +88,9 @@
+ 	"--no-first-run --no-default-browser-check --disable-breakpad --disable-crashpad-for-testing " \
+ 	"--test-type --password-store=basic --disable-background-networking --disable-component-update " \
+ 	"--disk-cache-size=33554432 --media-cache-size=33554432 --disable-quic --hide-crash-restore-bubble " \
+-	"--enable-spatial-navigation --remote-debugging-pipe --disable-blink-features=AutomationControlled " \
++	"--enable-spatial-navigation --remote-debugging-pipe --disable-web-security " \
++	"--allow-file-access-from-files --autoplay-policy=no-user-gesture-required " \
++	"--disable-blink-features=AutomationControlled " \
+ 	/* One renderer for every site: in a single process Chromium stops \
+ 	   (GetProcessHostForSiteInstance) when a site wants one of its own, \
+ 	   as a download from "Save link as" did. */ \
+@@ -103,7 +105,7 @@
+ 	"GL_ARB_timer_query,GL_EXT_timer_query " \
+ 	JS_FLAGS \
+ 	"--use-gl=angle --use-angle=gles-egl --ignore-gpu-blocklist --disable-gpu-sandbox --in-process-gpu " \
+-	"https://www.google.com/"
++	"file:///index.html"
+ /* The kernel's memory holds every file that is not on the root image (its
+  * /tmp, a browser's profile and cache) and its network buffers: a browser on
+  * a busy site went through 192 MB and the kernel panicked. With a profile

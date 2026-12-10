@@ -1,0 +1,34 @@
+diff --git a/gx/host_posix.c b/gx/host_posix.c
+index dc33c00..5b56bde 100755
+--- a/gx/host_posix.c
++++ b/gx/host_posix.c
+@@ -890,22 +890,22 @@ int host_input(struct cdp_input *in)
+ 	queued = next = 0;
+ 	memset(queue, 0, sizeof(queue));
+ 	if (sscanf(action, "tap %d %d", &x1, &y1) == 2) {
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x1, y1, 0, "" };
+ 	} else if (sscanf(action, "drag %d %d %d %d", &x1, &y1, &x2, &y2) == 4) {
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_DOWN, x1, y1, 0, "" };
+ 		for (int i = 1; i <= 8; i++)
+ 			queue[queued++] = (struct cdp_input){ CDP_TOUCH_MOVE, x1 + (x2 - x1) * i / 8,
+-							      y1 + (y2 - y1) * i / 8, "" };
+-		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2, "" };
++							      y1 + (y2 - y1) * i / 8, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_TOUCH_UP, x2, y2, 0, "" };
+ 	} else if (sscanf(action, "scroll %d", &y1) == 1) {
+-		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1, "" };
++		queue[queued++] = (struct cdp_input){ CDP_SCROLL, 0, y1, 0, "" };
+ 	} else if (!strcmp(action, "back")) {
+ 		queue[queued++].type = CDP_BACK;
+ 	} else if (!strcmp(action, "reload")) {
+ 		queue[queued++].type = CDP_RELOAD;
+ 	} else if (sscanf(action, "key %d", &x1) == 1) {
+-		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0, "" };
++		queue[queued++] = (struct cdp_input){ CDP_KEY, x1, 0, 0, "" };
+ 	} else if (!strcmp(action, "activate")) {
+ 		queue[queued++].type = CDP_ACTIVATE;
+ 	} else if (!strcmp(action, "enter")) {
