@@ -11,6 +11,14 @@
   （已在 Chromium 156 arm64 + jitless 的 qemu PC 测试台验证：fetch / sync-XHR / Worker / localStorage 全 PASS）
 - 存档（localStorage）随 `profile.ext4` 持久化；`.thfull` 导入导出可用浏览器文件选择器从 SD 卡读写
 
+## 版本
+
+- **v1.9.6**：跟随上游 v1.9.6（增量 SaveSync-Patch 覆盖到 v1.9.5 目录即可重建镜像）
+  - 上游 v1.9.6 的"本地服务器自动存档"（`/api/local-save` 落盘 `.thfull`）依赖 local server，
+    **file:// 模式下不生效**——Switch 端存档仍由 `profile.ext4` 的 localStorage 持久化承担（等效于断电不丢），
+    手动 `.thfull` 导入导出照常可用
+- v1.9.5：首个移植验证版本（file:// 全绿 + 实机可玩）
+
 ## 构建补丁（对 chromium-nx main）
 
 | 补丁 | 内容 |
