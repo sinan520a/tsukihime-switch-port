@@ -1,9 +1,9 @@
 diff --git a/mnt/e/yuejichongzhi/chromium-nx/gx/guest/webroot.c b/gx/guest/webroot.c
 new file mode 100755
-index 0000000..4a474a9
+index 0000000..9ce7d11
 --- /dev/null
 +++ b/gx/guest/webroot.c
-@@ -0,0 +1,602 @@
+@@ -0,0 +1,643 @@
 +/*
 + * webroot.c - a tiny web server, preloaded into Chromium (with
 + * libgxvideo.so) as LD_PRELOAD, serving the game packed in the root of the
@@ -40,8 +40,22 @@ index 0000000..4a474a9
 +#define PORT 18888
 +#define SAVE_DIR "/root/Downloads/saves"
 +#define SAVE_MAX (16 * 1024 * 1024)
++#define BUILD_ID "webroot build 3 (savefix + request log)"
 +
 +static int debug_on;
++static int debug_fd = -1;
++static int env_debug;
++
++/* One line at every start, debug or not: the log says which build runs. */
++static void say_always(const char *fmt, ...)
++{
++	va_list ap;
++
++	va_start(ap, fmt);
++	vfprintf(stderr, fmt, ap);
++	va_end(ap);
++	fflush(stderr);
++}
 +
 +static void say(const char *fmt, ...)
 +{
@@ -52,6 +66,17 @@ index 0000000..4a474a9
 +	va_start(ap, fmt);
 +	vfprintf(stderr, fmt, ap);
 +	va_end(ap);
++	fflush(stderr);
++	/* A copy on the card (the one place the guest writes), so that no log
++	 * has to be pulled out of the console: it is Downloads/webroot.log. */
++	if (debug_fd >= 0) {
++		char line[512];
++		va_start(ap, fmt);
++		int n = vsnprintf(line, sizeof(line), fmt, ap);
++		va_end(ap);
++		if (n > 0)
++			write(debug_fd, line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line));
++	}
 +}
 +
 +/* The names the game is: directories and files at the root of the image. */
@@ -457,6 +482,7 @@ index 0000000..4a474a9
 +	if (q)
 +		*q = 0;
 +	int is_save = !strcmp(path, "/api/local-save");
++	say("webroot: request %s %s\n", method, path);
 +
 +	if (is_save && !strcmp(method, "POST")) {
 +		char *cl = strcasestr(req, "Content-Length:");
@@ -537,6 +563,20 @@ index 0000000..4a474a9
 +	(void)arg;
 +	signal(SIGPIPE, SIG_IGN);
 +	lo_up();
++	say_always("%s\n", BUILD_ID);
++	/* Debug is on when a marker file sits next to the program on the card
++	 * (the card is the guest's /root/SD), or when the env says so (the PC
++	 * bench: the flag was read by the getenv wrapper below). */
++	if (access("/root/SD/switch/chromium-nx/webroot-debug", F_OK) == 0) {
++		debug_on = 1;
++		debug_fd = open("/root/Downloads/webroot.log",
++				O_WRONLY | O_CREAT | O_APPEND, 0644);
++		say("debug on: marker file found\n");
++	} else if (env_debug) {
++		debug_on = 1;
++		debug_fd = open("/tmp/webroot.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
++		say("debug on: env\n");
++	}
 +	for (;;) {
 +		lfd = socket(AF_INET, SOCK_STREAM, 0);
 +		if (lfd >= 0)
@@ -601,8 +641,9 @@ index 0000000..4a474a9
 +{
 +	if (!real_getenv)
 +		real_getenv = dlsym(RTLD_NEXT, "getenv");
-+	if (!debug_on)
-+		debug_on = real_getenv && real_getenv("TSUKI_WEBROOT_DEBUG");
++	if (!env_debug && real_getenv && real_getenv("TSUKI_WEBROOT_DEBUG") &&
++	    real_getenv("TSUKI_WEBROOT_DEBUG")[0] == '1')
++		env_debug = 1;
 +	pthread_once(&server_once, server_bootstrap);
 +	return real_getenv ? real_getenv(name) : NULL;
 +}
