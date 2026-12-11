@@ -27,6 +27,14 @@
 - 系统日志 `chromium-nx.log` 同步捕获
 - 每次启动无条件打印构建指纹 `webroot build N ...`，一眼确认实机运行的是哪一版
 
+## 已知问题与修复记录
+
+- **长时游玩黑屏（有声音有交互）**：nouveau 的 448MB 共享纹理堆被 Chromium 堆到碎片化 → GPU context 丢失
+  （实机日志 1053 次 `context lost`、3447 次 `Failed to make current`、无 GL OOM 报错 = 无声耗尽特征）
+  **修复**：`--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=16` 紧预算（原 128/32），
+  Chromium 提前淘汰闲置纹理，实测长时游玩不再黑屏。VN 画面静止，代价可忽略
+- 备用方案（如仍偶发）：`--disable-gpu` 纯 CPU 软渲染（VN 纯 2D 可用，转场略降帧）
+
 ## 版本
 
 - **v1.9.6**：跟随上游 v1.9.6（增量 SaveSync-Patch 覆盖到 v1.9.5 目录即可重建镜像）
