@@ -17,8 +17,15 @@
   `POST /api/local-save` → `Downloads/saves/tsukihime_autosave.thfull`（`.tmp` 原子替换 + `.bak` 回滚）
   → 落在 **SD 卡 `switch/chromium-nx/Downloads/saves/`**，肉眼可见、可备份
   → 下次启动 `GET /api/local-save` 自动恢复
-- PC 测试台已验证跨会话：POST 的存档在第二次运行被完整读回
+- PC 测试台已验证跨会话：POST 的存档在第二次运行被完整读回；v3 版已在实机（Atmosphère）验证存档持久化
 - 手动 `.thfull` 导入导出照常可用（浏览器文件选择器读写 SD 卡）
+
+## 实机调试
+
+在 SD 卡 `switch/chromium-nx/` 放一个空文件 `webroot-debug`，服务器即输出每请求日志：
+- SD 卡 `switch/chromium-nx/Downloads/webroot.log`（hostfs 直写，最可靠）
+- 系统日志 `chromium-nx.log` 同步捕获
+- 每次启动无条件打印构建指纹 `webroot build N ...`，一眼确认实机运行的是哪一版
 
 ## 版本
 
