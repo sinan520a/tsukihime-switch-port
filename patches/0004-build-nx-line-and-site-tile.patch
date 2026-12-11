@@ -1,7 +1,16 @@
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..bfd8f78 100755
+index e9f045f..090d77c 100755
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
+@@ -279,7 +279,7 @@ elf2nro "$OUT/gx.elf" "$OUT/chromium-nx.nro" --nacp="$OUT/gx.nacp" --icon="$SRC/
+ #   from "Save link as" did.
+ NX_FLAGS="--disable-blink-features=AutomationControlled --disable-site-isolation-trials \
+ --disable-features=OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OnDeviceModelBackgroundDownload,MediaRouter,DialMediaRouteProvider,BackForwardCache \
+---force-gpu-mem-available-mb=128 --force-gpu-mem-discardable-limit-mb=32 --force-max-texture-size=4096 --disable-gl-extensions=GL_EXT_disjoint_timer_query,GL_EXT_disjoint_timer_query_webgl2,GL_ARB_timer_query,GL_EXT_timer_query \
++--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=16 --force-max-texture-size=4096 --disable-gl-extensions=GL_EXT_disjoint_timer_query,GL_EXT_disjoint_timer_query_webgl2,GL_ARB_timer_query,GL_EXT_timer_query \
+ --js-flags=--no-sparkplug"
+ # The Switch 2: no compiled code at all, since no fault reaches gx there
+ # (host_nx.c, JS_FLAGS).
 @@ -300,6 +300,12 @@ mkdir -p "$APP"
  # The tile opens chromium-nx.nro (chromium-nx2.nro on the Switch 2, its name
  # in the releases too: gx/launcher/update.h): the launcher, then the browser.
