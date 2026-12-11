@@ -1,0 +1,608 @@
+diff --git a/mnt/e/yuejichongzhi/chromium-nx/gx/guest/webroot.c b/gx/guest/webroot.c
+new file mode 100755
+index 0000000..4a474a9
+--- /dev/null
++++ b/gx/guest/webroot.c
+@@ -0,0 +1,602 @@
++/*
++ * webroot.c - a tiny web server, preloaded into Chromium (with
++ * libgxvideo.so) as LD_PRELOAD, serving the game packed in the root of the
++ * image over http://127.0.0.1:18888. A real origin: what a file:// page
++ * cannot keep -- its localStorage, where the game's saves live -- an http
++ * one keeps, as on a PC. And the game's own v1.9.6 save sync, which posts
++ * to /api/local-save on its origin, lands its save on the SD card:
++ * the folder Downloads/saves, of the card, is the guest's /root/Downloads
++ * (hostfs_nx.c), the one place of the card the guest writes.
++ *
++ * No fork anywhere: a thread to accept, a thread a connection (threads of
++ * the guest are Chromium's own kind). One request a connection, then close:
++ * on the loopback a new connection costs nothing, and no state has to be
++ * kept. Only the names the game uses are served; everything else is 404.
++ */
++#define _GNU_SOURCE
++#include <arpa/inet.h>
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <pthread.h>
++#include <stdarg.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#define PORT 18888
++#define SAVE_DIR "/root/Downloads/saves"
++#define SAVE_MAX (16 * 1024 * 1024)
++
++static int debug_on;
++
++static void say(const char *fmt, ...)
++{
++	if (!debug_on)
++		return;
++	va_list ap;
++
++	va_start(ap, fmt);
++	vfprintf(stderr, fmt, ap);
++	va_end(ap);
++}
++
++/* The names the game is: directories and files at the root of the image. */
++static const char *const allowed_dirs[] = {
++	"assets", "bilingual", "icons", "remake-assets", "remake-config",
++	"remake-voice", "res", "static", NULL,
++};
++static const char *const allowed_files[] = {
++	"/index.html", "/manifest.json", "/robots.txt", NULL,
++};
++
++static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static const char *mime_of(const char *path)
++{
++	const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
++
++	if (!dot || slash > dot)
++		return "application/octet-stream";
++	dot++;
++	if (!strcmp(dot, "html") || !strcmp(dot, "htm")) return "text/html; charset=utf-8";
++	if (!strcmp(dot, "js"))   return "text/javascript; charset=utf-8";
++	if (!strcmp(dot, "css")) return "text/css; charset=utf-8";
++	if (!strcmp(dot, "json"))return "application/json";
++	if (!strcmp(dot, "webp"))return "image/webp";
++	if (!strcmp(dot, "png")) return "image/png";
++	if (!strcmp(dot, "jpg") || !strcmp(dot, "jpeg")) return "image/jpeg";
++	if (!strcmp(dot, "gif")) return "image/gif";
++	if (!strcmp(dot, "svg")) return "image/svg+xml";
++	if (!strcmp(dot, "ico")) return "image/x-icon";
++	if (!strcmp(dot, "woff2")) return "font/woff2";
++	if (!strcmp(dot, "woff")) return "font/woff";
++	if (!strcmp(dot, "ttf")) return "font/ttf";
++	if (!strcmp(dot, "otc") || !strcmp(dot, "ttc")) return "font/collection";
++	if (!strcmp(dot, "opus") || !strcmp(dot, "ogg")) return "audio/ogg";
++	if (!strcmp(dot, "mp3")) return "audio/mpeg";
++	if (!strcmp(dot, "wav")) return "audio/wav";
++	if (!strcmp(dot, "wasm")) return "application/wasm";
++	if (!strcmp(dot, "txt")) return "text/plain; charset=utf-8";
++	return "application/octet-stream";
++}
++
++/* Path without the query; %xx decoded; must stay one of the game's names. */
++static int clean_path(const char *in, char *out, size_t room)
++{
++	size_t o = 0;
++	char *w = out;
++
++	for (const char *p = in; *p && *p != '?'; p++) {
++		if (o + 4 >= room)
++			return 0;
++		if (*p == '%' && p[1] && p[2]) {
++			char hex[3] = { p[1], p[2], 0 };
++
++			*w++ = (char)strtol(hex, NULL, 16);
++			o++;
++			p += 2;
++			continue;
++		}
++		if (*p == '\\')
++			return 0;
++		*w++ = *p;
++		o++;
++	}
++	*w = 0;
++	if (strstr(out, "..") || !strncmp(out, "//", 2))
++		return 0;
++	if (!strcmp(out, "/"))
++		strcpy(out, "/index.html");
++	int ok = 0;
++	/* The browser's own pages (gx/filetest/savetest): diagnostics. */
++	if (!strncmp(out, "/usr/share/gx/", 14))
++		ok = 1;
++	for (int i = 0; allowed_files[i]; i++)
++		if (!strcmp(out, allowed_files[i]))
++			ok = 1;
++	if (!ok) {
++		const char *slash = strchr(out + 1, '/');
++		size_t n = slash ? (size_t)(slash - out) : strlen(out);
++		char top[64];
++
++		if (n >= sizeof(top))
++			return 0;
++		memcpy(top, out, n);
++		top[n] = 0;
++		for (int i = 0; allowed_dirs[i]; i++)
++			if (!strcasecmp(top + 1, allowed_dirs[i]))
++				ok = 1;
++	}
++	return ok;
++}
++
++static void send_all(int fd, const char *buf, size_t len)
++{
++	while (len) {
++		ssize_t w = write(fd, buf, len);
++
++		if (w <= 0) {
++			if (w < 0 && errno == EINTR)
++				continue;
++			return;
++		}
++		buf += w;
++		len -= (size_t)w;
++	}
++}
++
++static void send_head(int fd, const char *status, long long len, const char *type)
++{
++	char head[512];
++	int n = snprintf(head, sizeof(head),
++		"HTTP/1.1 %s\r\nContent-Length: %lld\r\nContent-Type: %s\r\n"
++		"Cache-Control: no-store\r\nConnection: close\r\n\r\n", status, len, type);
++
++	send_all(fd, head, (size_t)n);
++}
++
++/* ---------- the game's save sync (v1.9.6): /api/local-save ---------- */
++
++static void save_mkdirs(void)
++{
++	char tmp[256];
++
++	snprintf(tmp, sizeof(tmp), "%s", SAVE_DIR);
++	for (char *p = tmp + 1; *p; p++)
++		if (*p == '/') {
++			*p = 0;
++			mkdir(tmp, 0755);
++			*p = '/';
++		}
++	mkdir(tmp, 0755);
++}
++
++static char *read_file(const char *path, size_t *len_out)
++{
++	struct stat st;
++	char *buf;
++	int f = open(path, O_RDONLY);
++
++	if (f < 0 || fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size > SAVE_MAX) {
++		if (f >= 0)
++			close(f);
++		return NULL;
++	}
++	buf = malloc((size_t)st.st_size);
++	if (!buf) {
++		close(f);
++		return NULL;
++	}
++	size_t got = 0;
++	while (got < (size_t)st.st_size) {
++		ssize_t r = read(f, buf + got, (size_t)st.st_size - got);
++
++		if (r <= 0)
++			break;
++		got += (size_t)r;
++	}
++	close(f);
++	if (got != (size_t)st.st_size) {
++		free(buf);
++		return NULL;
++	}
++	*len_out = got;
++	return buf;
++}
++
++static int copy_file(const char *from, const char *to)
++{
++	int in = open(from, O_RDONLY), out;
++	char buf[65536];
++
++	if (in < 0)
++		return -1;
++	out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++	if (out < 0) {
++		close(in);
++		return -1;
++	}
++	for (;;) {
++		ssize_t r = read(in, buf, sizeof(buf));
++
++		if (r <= 0)
++			break;
++		ssize_t off = 0;
++		while (off < r) {
++			ssize_t w = write(out, buf + off, (size_t)(r - off));
++
++			if (w <= 0)
++				goto done;
++			off += w;
++		}
++	}
++done:
++	fsync(out);
++	close(out);
++	close(in);
++	return 0;
++}
++
++/* POST: the body must be JSON with a settings object, as the official
++ * server insists; a look at the text is close enough here. */
++static void save_post(int fd, const char *body, size_t len)
++{
++	char tmp[384], bak[384], bak_tmp[384], primary[384];
++
++	if (!len || len > SAVE_MAX || !memchr(body, '{', 5) ||
++	    !strstr(body, "\"settings\"")) {
++		send_head(fd, "400 Bad Request", 51, "application/json");
++		send_all(fd, "{\"tsukiLocalSave\":1,\"ok\":false,\"error\":\"invalid_json\"}", 51);
++		return;
++	}
++	pthread_mutex_lock(&save_lock);
++	save_mkdirs();
++	snprintf(primary, sizeof(primary), "%s/tsukihime_autosave.thfull", SAVE_DIR);
++	snprintf(tmp, sizeof(tmp), "%s.tmp", primary);
++	snprintf(bak, sizeof(bak), "%s.bak", primary);
++	snprintf(bak_tmp, sizeof(bak_tmp), "%s.bak.tmp", primary);
++	int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++
++	if (out < 0) {
++		pthread_mutex_unlock(&save_lock);
++		send_head(fd, "500 Internal Server Error", 44, "application/json");
++		send_all(fd, "{\"tsukiLocalSave\":1,\"ok\":false,\"error\":\"io_error\"}", 44);
++		return;
++	}
++	size_t off = 0;
++	while (off < len) {
++		ssize_t w = write(out, body + off, len - off);
++
++		if (w <= 0)
++			break;
++		off += (size_t)w;
++	}
++	fsync(out);
++	close(out);
++	struct stat st;
++
++	if (stat(primary, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
++		if (copy_file(primary, bak_tmp) == 0)
++			rename(bak_tmp, bak);
++	}
++	rename(tmp, primary);
++	pthread_mutex_unlock(&save_lock);
++	char resp[80];
++	int n = snprintf(resp, sizeof(resp), "{\"tsukiLocalSave\":1,\"ok\":true,\"bytes\":%zu}", len);
++
++	send_head(fd, "200 OK", n, "application/json");
++	send_all(fd, resp, (size_t)n);
++}
++
++static void save_get(int fd)
++{
++	char primary[384], bak[384], erased[384];
++	size_t len = 0;
++	char *raw;
++
++	pthread_mutex_lock(&save_lock);
++	snprintf(primary, sizeof(primary), "%s/tsukihime_autosave.thfull", SAVE_DIR);
++	snprintf(bak, sizeof(bak), "%s.bak", primary);
++	snprintf(erased, sizeof(erased), "%s.erased.bak", primary);
++	const char *source = "primary";
++
++	raw = read_file(primary, &len);
++	if (!raw) {
++		raw = read_file(bak, &len);
++		source = "backup";
++		if (!raw)
++			raw = read_file(erased, &len);
++		if (raw)
++			source = "erased";
++	}
++	pthread_mutex_unlock(&save_lock);
++	if (raw) {
++		size_t room = len + 96;
++		char *payload = malloc(room);
++
++		if (payload) {
++			int n = snprintf(payload, room,
++				"{\"tsukiLocalSave\":1,\"exists\":true,\"source\":\"%s\",\"data\":", source);
++			memcpy(payload + n, raw, len);
++			memcpy(payload + n + len, "}", 1);
++			send_head(fd, "200 OK", (long long)(n + len + 1), "application/json");
++			send_all(fd, payload, (size_t)(n + len + 1));
++			free(payload);
++		}
++		free(raw);
++	} else {
++		const char payload[] = "{\"tsukiLocalSave\":1,\"exists\":false}";
++		send_head(fd, "200 OK", (long long)sizeof(payload) - 1, "application/json");
++		send_all(fd, payload, sizeof(payload) - 1);
++	}
++}
++
++static void save_delete(int fd)
++{
++	char primary[384], bak[384], erased[384];
++
++	pthread_mutex_lock(&save_lock);
++	snprintf(primary, sizeof(primary), "%s/tsukihime_autosave.thfull", SAVE_DIR);
++	snprintf(bak, sizeof(bak), "%s.bak", primary);
++	snprintf(erased, sizeof(erased), "%s.erased.bak", primary);
++	copy_file(primary, erased);
++	unlink(primary);
++	unlink(bak);
++	pthread_mutex_unlock(&save_lock);
++	const char payload[] = "{\"tsukiLocalSave\":1,\"ok\":true,\"cleared\":true}";
++	send_head(fd, "200 OK", (long long)sizeof(payload) - 1, "application/json");
++	send_all(fd, payload, sizeof(payload) - 1);
++}
++
++static void save_options(int fd)
++{
++	char head[256];
++	int n = snprintf(head, sizeof(head),
++		"HTTP/1.1 204 No Content\r\nAllow: GET, HEAD, POST, DELETE, OPTIONS\r\n"
++		"X-Tsuki-Local-Save: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
++
++	send_all(fd, head, (size_t)n);
++}
++
++/* ---------- static files ---------- */
++
++static void serve_static(int fd, const char *path)
++{
++	char clean[512];
++	struct stat st;
++
++	if (!clean_path(path, clean, sizeof(clean))) {
++		say("webroot: 404 (not allowed) %s\n", path);
++		send_head(fd, "404 Not Found", 0, "text/plain");
++		return;
++	}
++	if (stat(clean, &st) || !S_ISREG(st.st_mode)) {
++		say("webroot: 404 (no file) %s\n", clean);
++		send_head(fd, "404 Not Found", 0, "text/plain");
++		return;
++	}
++	int file = open(clean, O_RDONLY);
++
++	if (file < 0) {
++		send_head(fd, "404 Not Found", 0, "text/plain");
++		return;
++	}
++	say("webroot: serving %s (%lld B)\n", clean, (long long)st.st_size);
++	send_head(fd, "200 OK", (long long)st.st_size, mime_of(clean));
++	char buf[65536];
++	for (;;) {
++		ssize_t r = read(file, buf, sizeof(buf));
++
++		if (r <= 0)
++			break;
++		send_all(fd, buf, (size_t)r);
++	}
++	close(file);
++}
++
++static void serve(int fd)
++{
++	char req[8192], method[8], path[512];
++	ssize_t got = 0;
++	char *body_at = NULL;
++
++	say("webroot: serve fd=%d\n", fd);
++
++	/* The headers first; a POST's body may follow them in pieces. */
++	while (got < (ssize_t)sizeof(req) - 1) {
++		ssize_t r = read(fd, req + got, sizeof(req) - 1 - got);
++
++		if (r <= 0)
++			return;
++		got += r;
++		req[got] = 0;
++		body_at = strstr(req, "\r\n\r\n");
++		if (body_at)
++			break;
++	}
++	if (!body_at)
++		return;
++	body_at += 4;
++	say("webroot: headers in, %d bytes\n", (int)got);
++	if (strncmp(req, "GET ", 4) && strncmp(req, "HEAD ", 5) &&
++	    strncmp(req, "POST ", 5) && strncmp(req, "DELETE ", 7) &&
++	    strncmp(req, "OPTIONS ", 8))
++		return;
++	{
++		char *sp = strchr(req, ' ');
++
++		if (!sp || (size_t)(sp - req) >= sizeof(method))
++			return;
++		memcpy(method, req, (size_t)(sp - req));
++		method[sp - req] = 0;
++		{
++			char *p = sp + 1, *end = strchr(p, ' ');
++
++			if (!end || (size_t)(end - p) >= sizeof(path))
++				return;
++			memcpy(path, p, (size_t)(end - p));
++			path[end - p] = 0;
++		}
++	}
++	char *q = strchr(path, '?');
++
++	if (q)
++		*q = 0;
++	int is_save = !strcmp(path, "/api/local-save");
++
++	if (is_save && !strcmp(method, "POST")) {
++		char *cl = strcasestr(req, "Content-Length:");
++		size_t want = cl ? (size_t)strtoul(cl + 15, NULL, 10) : 0;
++		char *buf;
++
++		if (!want || want > SAVE_MAX) {
++			send_head(fd, "400 Bad Request", 51, "application/json");
++			send_all(fd, "{\"tsukiLocalSave\":1,\"ok\":false,\"error\":\"missing_body\"}", 51);
++			return;
++		}
++		buf = malloc(want);
++		if (!buf)
++			return;
++		size_t have = (size_t)(req + got - body_at);
++
++		if (have > want)
++			have = want;
++		memcpy(buf, body_at, have);
++		while (have < want) {
++			ssize_t r = read(fd, buf + have, want - have);
++
++			if (r <= 0) {
++				free(buf);
++				return;
++			}
++			have += (size_t)r;
++		}
++		save_post(fd, buf, want);
++		free(buf);
++	} else if (is_save && !strcmp(method, "GET")) {
++		save_get(fd);
++	} else if (is_save && !strcmp(method, "HEAD")) {
++		save_get(fd);
++	} else if (is_save && !strcmp(method, "DELETE")) {
++		save_delete(fd);
++	} else if (is_save && !strcmp(method, "OPTIONS")) {
++		save_options(fd);
++	} else if (!strcmp(method, "GET")) {
++		serve_static(fd, path);
++	}
++}
++
++static void *conn_thread(void *arg)
++{
++	int fd = (int)(intptr_t)arg;
++
++	pthread_detach(pthread_self());
++	serve(fd);
++	close(fd);
++	return NULL;
++}
++
++/* The kernel's loopback sits there but down: nothing up in the guest brings
++ * it up (gx brings up its NAT interface only), and 127.0.0.1 goes nowhere
++ * without it. What ifconfig lo up does, done here. */
++static void lo_up(void)
++{
++	struct ifreq ifr;
++	int s = socket(AF_INET, SOCK_DGRAM, 0);
++
++	if (s < 0)
++		return;
++	memset(&ifr, 0, sizeof(ifr));
++	strncpy(ifr.ifr_name, "lo", IFNAMSIZ - 1);
++	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
++		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
++		ioctl(s, SIOCSIFFLAGS, &ifr);
++	}
++	close(s);
++}
++
++static void *server_thread(void *arg)
++{
++	int lfd;
++	struct sockaddr_in addr = { 0 };
++
++	(void)arg;
++	signal(SIGPIPE, SIG_IGN);
++	lo_up();
++	for (;;) {
++		lfd = socket(AF_INET, SOCK_STREAM, 0);
++		if (lfd >= 0)
++			break;
++		sleep(1);
++	}
++	int one = 1;
++	setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++	addr.sin_family = AF_INET;
++	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++	addr.sin_port = htons(PORT);
++	while (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
++		say("webroot: bind errno=%d\n", errno);
++		sleep(1);   /* the network may not be up yet */
++	}
++	listen(lfd, 16);
++	say("webroot: listening on 127.0.0.1:%d\n", PORT);
++	/* Served inline, a connection at a time: a thread a connection hung
++	 * under gx (its read never woke), and on the loopback, where a
++	 * connection costs nothing, the browser's parallel requests simply
++	 * take turns. A receive timeout keeps a client that says nothing from
++	 * wedging the line. */
++	for (;;) {
++		int cfd = accept(lfd, NULL, NULL);
++		struct timeval tv = { .tv_sec = 15 };
++
++		if (cfd < 0)
++			continue;
++		say("webroot: accept fd=%d\n", cfd);
++		setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++		serve(cfd);
++		close(cfd);
++	}
++	return NULL;
++}
++
++static pthread_once_t server_once = PTHREAD_ONCE_INIT;
++
++static void server_bootstrap(void)
++{
++	pthread_attr_t a;
++	pthread_t t;
++	int rc;
++
++	pthread_attr_init(&a);
++	pthread_attr_setstacksize(&a, 256 * 1024);
++	rc = pthread_create(&t, &a, server_thread, NULL);
++	say("webroot: pthread_create rc=%d\n", rc);
++	if (rc == 0)
++		pthread_detach(t);
++	pthread_attr_destroy(&a);
++}
++
++/* Started from the first getenv, not from a constructor: the loader runs
++ * constructors with its lock held, and a thread started there -- a thread
++ * that at once calls into libc -- never comes back, and neither does the
++ * program. By the first getenv the program is the browser's, running
++ * freely. (dlsym needs _GNU_SOURCE; in glibc it is in libc itself.) */
++static char *(*real_getenv)(const char *);
++
++char *getenv(const char *name)
++{
++	if (!real_getenv)
++		real_getenv = dlsym(RTLD_NEXT, "getenv");
++	if (!debug_on)
++		debug_on = real_getenv && real_getenv("TSUKI_WEBROOT_DEBUG");
++	pthread_once(&server_once, server_bootstrap);
++	return real_getenv ? real_getenv(name) : NULL;
++}
