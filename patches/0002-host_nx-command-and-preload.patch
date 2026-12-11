@@ -1,8 +1,8 @@
 diff --git a/gx/host_nx.c b/gx/host_nx.c
-index f4c6472..458a005 100755
+index f4c6472..6ea51ad 100755
 --- a/gx/host_nx.c
 +++ b/gx/host_nx.c
-@@ -88,7 +88,9 @@
+@@ -88,14 +88,21 @@
  	"--no-first-run --no-default-browser-check --disable-breakpad --disable-crashpad-for-testing " \
  	"--test-type --password-store=basic --disable-background-networking --disable-component-update " \
  	"--disk-cache-size=33554432 --media-cache-size=33554432 --disable-quic --hide-crash-restore-bubble " \
@@ -13,7 +13,20 @@ index f4c6472..458a005 100755
  	/* One renderer for every site: in a single process Chromium stops \
  	   (GetProcessHostForSiteInstance) when a site wants one of its own, \
  	   as a download from "Save link as" did. */ \
-@@ -103,7 +105,7 @@
+ 	"--disable-site-isolation-trials " \
+ 	"--disable-features=OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel," \
+ 	"OnDeviceModelBackgroundDownload,MediaRouter,DialMediaRouteProvider,BackForwardCache " \
+-	"--force-gpu-mem-available-mb=128 --force-gpu-mem-discardable-limit-mb=32 " \
++	/* The GPU's heap is the host's 448 MB, also the driver's and the video \
++	 * decoder's, and Chromium knows nothing of it: with a big budget it \
++	 * piles textures until the heap fragments and the GPU's context is \
++	 * lost -- the screen goes black, everything else alive. A VN's \
++	 * pictures sit still: a tight budget only makes it drop them sooner. */ \
++	"--force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=16 " \
+ 	"--force-max-texture-size=4096 " \
+ 	/* nouveau's GPU clock drifts: Chromium then sees no frame presented and \
+ 	   leaves fullscreen after 1.5 s. */ \
+@@ -103,7 +110,7 @@
  	"GL_ARB_timer_query,GL_EXT_timer_query " \
  	JS_FLAGS \
  	"--use-gl=angle --use-angle=gles-egl --ignore-gpu-blocklist --disable-gpu-sandbox --in-process-gpu " \
@@ -22,7 +35,7 @@ index f4c6472..458a005 100755
  /* The kernel's memory holds every file that is not on the root image (its
   * /tmp, a browser's profile and cache) and its network buffers: a browser on
   * a busy site went through 192 MB and the kernel panicked. With a profile
-@@ -5049,7 +5051,7 @@ static void run(void *arg)
+@@ -5049,7 +5056,7 @@ static void run(void *arg)
  		"PATH=/bin:/usr/bin", "HOME=/root", "LD_LIBRARY_PATH=/lib", "TMPDIR=/tmp",
  		/* A browser's H.264 goes to the console's decoder (guest/video.c);
  		 * a root without the library says so and goes on. */
