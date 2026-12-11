@@ -1,5 +1,5 @@
 diff --git a/gx/build-nx.sh b/gx/build-nx.sh
-index e9f045f..e3430c6 100755
+index e9f045f..bfd8f78 100755
 --- a/gx/build-nx.sh
 +++ b/gx/build-nx.sh
 @@ -300,6 +300,12 @@ mkdir -p "$APP"
@@ -10,7 +10,7 @@ index e9f045f..e3430c6 100755
 +# made with it (the stamp build-chromium.sh left). Full screen, the pad a
 +# mouse (mode 1: the left stick moves the pointer, A clicks).
 +if [ -e "$PC_OUT/tsukihime.stamp" ]; then
-+	printf '\xe6\x9c\x88\xe5\xa7\xac\tfile:///index.html\t1\t1\t0\n' >"$APP/sites.ini"
++	printf '\xe6\x9c\x88\xe5\xa7\xac\thttp://127.0.0.1:18888/index.html\t1\t1\t0\n' >"$APP/sites.ini"
 +fi
  if [ -n "${DEV:-}" ]; then
  	[ -e "$PC_SYSROOT/bin/hello" ] ||
@@ -20,7 +20,7 @@ index e9f045f..e3430c6 100755
  	F="-w -b -c3 @chromium-full.ext4 =profile.ext4 $(cat "$PC_OUT/chromium-full.cmd") $NX_FLAGS"
  	GPU="--use-gl=angle --use-angle=gles-egl --ignore-gpu-blocklist --disable-gpu-sandbox --in-process-gpu"
 -	LINE="$F $GPU https://www.google.com/"
-+	LINE="$F $GPU file:///index.html"
++	LINE="$F $GPU http://127.0.0.1:18888/index.html"
  	strings -n 200 "$OUT/gx.elf" | grep -qxF -- "$LINE" ||
  		echo "warning: DEFAULT_COMMAND (host_nx.c) is not the image's command line: $LINE"
  	if [ -n "${DEV:-}" ]; then
