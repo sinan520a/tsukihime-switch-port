@@ -1,15 +1,24 @@
 # 月姬 · 重制版（全年龄）Nintendo Switch 移植
 
 > 基于 [chromium-nx](https://github.com/shodowlo/chromium-nx)（LKL + Debian Chromium 156 的 Switch homebrew 浏览器），
-> 把本项目打包为 **100% 主机离线** 的 file:// 页面。零游戏代码改动。
+> 把本项目打包为 **100% 主机离线** 的 `http://127.0.0.1:18888` 页面。零游戏代码改动。
 
 ## 原理
 
 - 游戏是纯静态 Web 应用（Vite 构建，根绝对路径 `/remake-config/...`）
-- 把游戏资源直接铺进 chromium-nx 的 ext4 镜像**根目录**，`file:///index.html` 的绝对路径即解析到镜像根
-- `--disable-web-security --allow-file-access-from-files` 放行 file:// 下的 fetch/XHR/Web Worker
-  （已在 Chromium 156 arm64 + jitless 的 qemu PC 测试台验证：fetch / sync-XHR / Worker / localStorage 全 PASS）
-- 存档（localStorage）随 `profile.ext4` 持久化；`.thfull` 导入导出可用浏览器文件选择器从 SD 卡读写
+- 把游戏资源直接铺进 chromium-nx 的 ext4 镜像**根目录**
+- `guest/webroot.c`：随 `LD_PRELOAD` 注入 Chromium 的微型静态服务器（约 300 行 C，惰性启动于首个 getenv、串行 accept、白名单路径），在镜像内 `127.0.0.1:18888` 上服务游戏 → 获得**真实 HTTP origin**
+- 保留 `--disable-web-security --allow-file-access-from-files`（兼容 file:// 直开入口）
+
+## 存档（重点）
+
+- **file:// 的 localStorage 不会跨会话持久化**（Chromium 对 opaque origin 仅会话内存）——这是最初"无法保存存档"的根因
+- HTTP origin 修复后，游戏 v1.9.6 自带的 **SaveSync** 全链路生效：
+  `POST /api/local-save` → `Downloads/saves/tsukihime_autosave.thfull`（`.tmp` 原子替换 + `.bak` 回滚）
+  → 落在 **SD 卡 `switch/chromium-nx/Downloads/saves/`**，肉眼可见、可备份
+  → 下次启动 `GET /api/local-save` 自动恢复
+- PC 测试台已验证跨会话：POST 的存档在第二次运行被完整读回
+- 手动 `.thfull` 导入导出照常可用（浏览器文件选择器读写 SD 卡）
 
 ## 版本
 
